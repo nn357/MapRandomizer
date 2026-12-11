@@ -13,6 +13,7 @@ use crate::settings::{
 use crate::spoiler_log::{
     SpoilerLocalState, SpoilerLog, SpoilerRoomLoc, SpoilerRouteEntry, SpoilerStartLocation,
     SpoilerTraversal, get_spoiler_game_data, get_spoiler_log, get_spoiler_route,
+    get_suits_needed_at_start,
 };
 use crate::traverse::{
     LocalStateReducer, LockedDoorData, TraversalUpdate, Traverser, apply_requirement,
@@ -3687,6 +3688,13 @@ pub fn get_objectives<R: Rng>(
     } else {
         out.extend(random_options.choose_multiple(rng, num_objectives - out.len()));
     }
+    // Escape mode starts after Mother Brain, so there are no objectives to complete.
+    // Override here rather than in the settings, so that the objective settings are kept
+    // (e.g. if switching back to another start location mode). This is checked after the
+    // selection above so that the RNG draws are unchanged.
+    if settings.start_location_settings.mode == StartLocationMode::Escape {
+        out.clear();
+    }
     out
 }
 
@@ -5429,10 +5437,23 @@ impl<'r> Randomizer<'r> {
             let hub_return_trail_ids =
                 get_spoiler_trail_ids_by_idx(reverse, best_hub_vertex_id, reverse_cost_idx);
 
-            let hub_obtain_route =
-                get_spoiler_route(self, &global, &hub_obtain_trail_ids, forward, false);
-            let hub_return_route =
-                get_spoiler_route(self, &global, &hub_return_trail_ids, reverse, true);
+            let hub_suits_needed = get_suits_needed_at_start(reverse, &hub_return_trail_ids);
+            let hub_obtain_route = get_spoiler_route(
+                self,
+                &global,
+                &hub_obtain_trail_ids,
+                forward,
+                false,
+                hub_suits_needed,
+            );
+            let hub_return_route = get_spoiler_route(
+                self,
+                &global,
+                &hub_return_trail_ids,
+                reverse,
+                true,
+                (false, false),
+            );
 
             traverser_pair.forward.pop_step();
             traverser_pair.reverse.pop_step();

@@ -1087,6 +1087,7 @@ fetch(`../spoiler.json`).then(c => c.json()).then(c => {
 	}
 	function routeData(p, route, ss=null) {
 		let lastRoom=null, lastNode=null, roomDiv=null, roomRoute=null;
+		let flashDot=null, blueDot=null;
 		let room_reps = new Map();
 		for (let k of route) {
 			let strat_url = `/logic/room/${k.room_id}/${k.from_node_id}/${k.to_node_id}/${k.strat_id}`;
@@ -1125,6 +1126,16 @@ fetch(`../spoiler.json`).then(c => c.json()).then(c => {
 				roomHead.innerHTML = `${k.room}`;
 				roomHead.className = "room-head clickable";
 
+				// Dots for a flash suit / blue suit carried through this room for a later use.
+				// Hidden until a step in this room is marked (a suit can be gained partway through a room).
+				flashDot = document.createElement("span");
+				flashDot.className = "suit-dot flash-suit-dot";
+				flashDot.title = "Carrying a flash suit";
+				blueDot = document.createElement("span");
+				blueDot.className = "suit-dot blue-suit-dot";
+				blueDot.title = "Carrying a blue suit";
+				roomHead.prepend(flashDot, blueDot);
+
 				let arrow = document.createElement("i");
 				arrow.className=routeType+"arrow bi bi-arrow-right";
 				roomHead.appendChild(arrow);
@@ -1151,6 +1162,12 @@ fetch(`../spoiler.json`).then(c => c.json()).then(c => {
 				}
 				roomDiv.appendChild(roomHead);
 				roomDiv.appendChild(roomRoute);
+			}
+			if (k.flash_suit_carried) {
+				flashDot.classList.add("shown");
+			}
+			if (k.blue_suit_carried) {
+				blueDot.classList.add("shown");
 			}
 			if (ss == null)	{
 				out = consumableData(k);

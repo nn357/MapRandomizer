@@ -17,8 +17,8 @@ use crate::{
     },
     settings::SaveAnimals,
     traverse::{
-        CostConfig, LocalStateReducer, NUM_COST_METRICS, Traverser, get_short_bireachable_trails,
-        get_short_one_way_reachable_trail, get_spoiler_trail_ids,
+        CostConfig, LocalStateReducer, NUM_COST_METRICS, Traverser, apply_requirement,
+        get_short_bireachable_trails, get_short_one_way_reachable_trail, get_spoiler_trail_ids,
     },
 };
 
@@ -247,6 +247,13 @@ pub struct SpoilerRouteEntry {
     pub flash_suit: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blue_suit: Option<u8>,
+    // True on steps where Samus is carrying a flash suit / blue suit that is later used
+    // (from the step where it's gained through the last step that needs it).
+    // A suit that is gained and then lost without being needed is not marked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flash_suit_carried: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blue_suit_carried: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relevant_flags: Vec<String>,
 }
@@ -528,12 +535,159 @@ fn get_spoiler_start_state(
     }
 }
 
+#[derive(Clone, Copy)]
+enum CarriedSuit {
+    Flash,
+    Blue,
+}
+
+fn carried_suit_value(local: &LocalState, suit: CarriedSuit) -> u8 {
+    match suit {
+        CarriedSuit::Flash => local.flash_suit,
+        CarriedSuit::Blue => local.blue_suit,
+    }
+}
+
+// For each step of a spoiler route (in traversal order), whether Samus is carrying a
+// flash suit / blue suit at that step which ends up being used. Returns (flash, blue) per step.
+// `used_after_end` (forward routes only): whether a flash suit / blue suit carried at the end of
+// the route is needed by whatever follows it (the return route).
+fn get_carried_suit_marks(
+    randomizer: &Randomizer,
+    global_state: &GlobalState,
+    trail_ids: &[StepTrailId],
+    traverser: &Traverser,
+    reverse: bool,
+    used_after_end: (bool, bool),
+) -> Vec<(bool, bool)> {
+    let n = trail_ids.len();
+    let mut marks = vec![(false, false); n];
+    if n == 0 {
+        return marks;
+    }
+    // State stored on each step's trail, and the state stored on the trail before it
+    // (in traversal order; for the first step, the traversal's starting state).
+    let stored: Vec<LocalState> = trail_ids
+        .iter()
+        .map(|&t| traverser.step_trails[t as usize].local_state)
+        .collect();
+    let first_prev_id = stored[0].prev_trail_id;
+    let start_state = if first_prev_id >= 0 {
+        traverser.step_trails[first_prev_id as usize].local_state
+    } else {
+        traverser.initial_local_state
+    };
+    let prev = |i: usize| if i == 0 { start_state } else { stored[i - 1] };
+
+    for suit in [CarriedSuit::Flash, CarriedSuit::Blue] {
+        let mut carried = vec![false; n];
+        if reverse {
+            // Reverse traversal: a suit value only becomes nonzero at a step that needs the suit
+            // (useFlashSuit, haveBlueSuit, or a blue suit shinecharge), and is reset to 0 where
+            // the suit is gained, so nonzero already means "carrying it for a later use".
+            // The stored state is the one before the step (in game order), and the state after
+            // the step is the one stored on the previous trail (in traversal order).
+            for i in 0..n {
+                carried[i] = carried_suit_value(&stored[i], suit) > 0
+                    || carried_suit_value(&prev(i), suit) > 0;
+            }
+        } else {
+            // Forward traversal: the value is set whenever a suit is gained, whether or not it's
+            // used. Find the steps that need it by re-checking each step's requirement with the
+            // suit removed, then mark back from each such step to where the suit was gained.
+            let mark_back = |carried: &mut [bool], start: usize| {
+                let mut j = start;
+                loop {
+                    if carried[j] {
+                        break; // already marked by an earlier use of the same suit
+                    }
+                    carried[j] = true;
+                    let before_j = carried_suit_value(&prev(j), suit);
+                    let after_j = carried_suit_value(&stored[j], suit);
+                    if before_j == 0 || after_j > before_j || j == 0 {
+                        break; // the suit was gained on this step (or carried from the start)
+                    }
+                    j -= 1;
+                }
+            };
+            for i in 0..n {
+                let before = prev(i);
+                if carried_suit_value(&before, suit) == 0 {
+                    continue;
+                }
+                let mut without_suit = before;
+                match suit {
+                    CarriedSuit::Flash => without_suit.flash_suit = 0,
+                    CarriedSuit::Blue => without_suit.blue_suit = 0,
+                }
+                let link_idx = traverser.step_trails[trail_ids[i] as usize].link_idx;
+                let link = randomizer.get_link(link_idx as usize);
+                let possible_without_suit = apply_requirement(
+                    &link.requirement,
+                    global_state,
+                    without_suit,
+                    false,
+                    randomizer.settings,
+                    &randomizer.difficulty_tiers[0],
+                    randomizer.game_data,
+                    &randomizer.door_map,
+                    randomizer.locked_door_data,
+                    &randomizer.objectives,
+                    &traverser.cost_config,
+                )
+                .is_some();
+                if possible_without_suit {
+                    continue;
+                }
+                // This step needs the suit: mark it and the steps before it, back to the gain.
+                mark_back(&mut carried, i);
+            }
+            // The suit may also be carried past the end of this route and used after it
+            // (e.g. an obtain route whose return route needs the suit from its first step).
+            let used_after = match suit {
+                CarriedSuit::Flash => used_after_end.0,
+                CarriedSuit::Blue => used_after_end.1,
+            };
+            if used_after && carried_suit_value(&stored[n - 1], suit) > 0 {
+                mark_back(&mut carried, n - 1);
+            }
+        }
+        for i in 0..n {
+            match suit {
+                CarriedSuit::Flash => marks[i].0 = carried[i],
+                CarriedSuit::Blue => marks[i].1 = carried[i],
+            }
+        }
+    }
+    marks
+}
+
+// Whether a return route (reverse trail ids) needs Samus to already be carrying a
+// flash suit / blue suit at its first step, i.e. one carried over from the obtain route.
+pub fn get_suits_needed_at_start(
+    reverse: &Traverser,
+    reverse_trail_ids: &[StepTrailId],
+) -> (bool, bool) {
+    // The last trail in traversal order is where the return route starts (in game order);
+    // its reverse state is what's needed there.
+    match reverse_trail_ids.last() {
+        Some(&t) => {
+            let local = &reverse.step_trails[t as usize].local_state;
+            (local.flash_suit > 0, local.blue_suit > 0)
+        }
+        None => (false, false),
+    }
+}
+
+// `used_after_end`: for a forward (obtain) route, whether a flash suit / blue suit carried at
+// its end is needed afterwards (see `get_suits_needed_at_start`). Ignored for reverse routes.
 pub fn get_spoiler_route(
     randomizer: &Randomizer,
     global_state: &GlobalState,
     trail_ids: &[StepTrailId],
     traverser: &Traverser,
     reverse: bool,
+    used_after_end: (bool, bool),
 ) -> Vec<SpoilerRouteEntry> {
     let mut route: Vec<SpoilerRouteEntry> = Vec::new();
 
@@ -597,9 +751,25 @@ pub fn get_spoiler_route(
             power_bombs: Some(new_local_state.power_bombs.0),
             flash_suit: Some(new_local_state.flash_suit),
             blue_suit: Some(new_local_state.blue_suit),
+            flash_suit_carried: false,
+            blue_suit_carried: false,
             relevant_flags,
         };
         route.push(spoiler_entry);
+    }
+
+    // Still in traversal order here (game order for forward routes, reversed for return routes).
+    let carried = get_carried_suit_marks(
+        randomizer,
+        global_state,
+        trail_ids,
+        traverser,
+        reverse,
+        used_after_end,
+    );
+    for (entry, (flash, blue)) in route.iter_mut().zip(carried) {
+        entry.flash_suit_carried = flash;
+        entry.blue_suit_carried = blue;
     }
 
     if reverse {
@@ -654,10 +824,23 @@ fn get_spoiler_route_birectional(
     .unwrap();
     let forward_trail_ids: Vec<StepTrailId> = get_spoiler_trail_ids(forward, forward_trail_id);
     let reverse_trail_ids: Vec<StepTrailId> = get_spoiler_trail_ids(reverse, reverse_trail_id);
-    let obtain_route =
-        get_spoiler_route(randomizer, global_state, &forward_trail_ids, forward, false);
-    let return_route =
-        get_spoiler_route(randomizer, global_state, &reverse_trail_ids, reverse, true);
+    let suits_needed = get_suits_needed_at_start(reverse, &reverse_trail_ids);
+    let obtain_route = get_spoiler_route(
+        randomizer,
+        global_state,
+        &forward_trail_ids,
+        forward,
+        false,
+        suits_needed,
+    );
+    let return_route = get_spoiler_route(
+        randomizer,
+        global_state,
+        &reverse_trail_ids,
+        reverse,
+        true,
+        (false, false),
+    );
     (obtain_route, return_route)
 }
 
@@ -672,7 +855,14 @@ fn get_spoiler_route_one_way(
     let forward_trail_id =
         get_short_one_way_reachable_trail(vertex_ids, forward, forward_trails_by_vertex).unwrap();
     let forward_trail_ids: Vec<StepTrailId> = get_spoiler_trail_ids(forward, forward_trail_id);
-    get_spoiler_route(randomizer, global_state, &forward_trail_ids, forward, false)
+    get_spoiler_route(
+        randomizer,
+        global_state,
+        &forward_trail_ids,
+        forward,
+        false,
+        (false, false),
+    )
 }
 
 fn get_spoiler_item_details(
