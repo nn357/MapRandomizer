@@ -41,6 +41,13 @@ use self::map_tiles::write_tile_4bpp;
 
 pub const NUM_AREAS: usize = 6;
 
+// Bottom row text lines (pause map) in bank $83 free space, each $200 bytes of tiles then a $3C
+// byte frame row. Must match !zebes_warp_lines (fast_travel.asm) and !hint_*_line (full_pause_map.asm).
+const BOTTOM_ROW_LINE_SIZE: usize = 0x240;
+const ZEBES_WARP_LINES_ADDR: usize = 0x83BC40; // PRESS B TO WARP TO <AREA>, per area
+const ZEBES_HINT_ZEBES_VIEW_ADDR: usize = ZEBES_WARP_LINES_ADDR + 6 * BOTTOM_ROW_LINE_SIZE; // $83C9C0
+const ZEBES_HINT_AREA_VIEW_ADDR: usize = ZEBES_WARP_LINES_ADDR + 7 * BOTTOM_ROW_LINE_SIZE; // $83CC00
+
 type PcAddr = usize; // PC pointer to ROM data
 type AsmPtr = usize; // 16-bit SNES pointer to ASM code in bank 0x8F
 
@@ -536,6 +543,7 @@ impl Patcher<'_> {
             "sram_check_disable",
             "map_area",
             "map_progress_maintain",
+            "full_pause_map",
             "item_dots_disappear",
             "fast_reload",
             "saveload",
@@ -1398,8 +1406,14 @@ impl Patcher<'_> {
         const WARP_TEXT_FRAME_ADDR: usize = 0xDFFE00; // must match !warp_text_frame in fast_travel.asm
         const NUM_AREAS: usize = 6;
         const WARP_TEXT: &str = "PRESS B TO WARP";
-        const BLANK_PIXEL_ROWS_TOP: usize = 2; // as map_area.asm
-        const BLANK_PIXEL_ROWS_BOTTOM: usize = 1;
+        const AREA_NAMES: [&str; NUM_AREAS] = [
+            "CRATERIA",
+            "BRINSTAR",
+            "NORFAIR",
+            "WRECKED SHIP",
+            "MARIDIA",
+            "TOURIAN",
+        ];
 
         // --- Warp table: per map area, the door that leads into that area's map station room ---
         println!("Building map warp table...");
@@ -1460,23 +1474,59 @@ impl Patcher<'_> {
                 .write_u16(snes2pc(WARP_TABLE_ADDR + area * 2), *ptr as isize)?;
         }
 
-        // --- PRESS B TO WARP: 32 BG3 tiles, text centred ---
+        // --- PRESS B TO WARP (area view), and PRESS B TO WARP TO <AREA> (Zebes view) ---
+        let (gfx, frame) = self.render_bottom_row_text(WARP_TEXT)?;
+        self.rom.write_n(snes2pc(WARP_TEXT_GFX_ADDR), &gfx)?;
+        self.rom.write_n(snes2pc(WARP_TEXT_FRAME_ADDR), &frame)?;
+        for (area, name) in AREA_NAMES.iter().enumerate() {
+            let (gfx, frame) = self.render_bottom_row_text(&format!("{WARP_TEXT} TO {name}"))?;
+            let addr = ZEBES_WARP_LINES_ADDR + area * BOTTOM_ROW_LINE_SIZE;
+            self.rom.write_n(snes2pc(addr), &gfx)?;
+            self.rom.write_n(snes2pc(addr + 0x200), &frame)?;
+        }
+        Ok(())
+    }
+
+    // Hints for full_pause_map.asm (Zebes Pause Map), on the bottom row of the map the first
+    // time each view is opened.
+    fn write_zebes_map_text(&mut self) -> Result<()> {
+        if !self.settings.quality_of_life_settings.zebes_pause_map {
+            return Ok(());
+        }
+        let lines = [
+            (ZEBES_HINT_ZEBES_VIEW_ADDR, "PRESS A FOR AREA VIEW"),
+            (ZEBES_HINT_AREA_VIEW_ADDR, "PRESS A FOR ZEBES VIEW"),
+        ];
+        for (addr, text) in lines {
+            let (gfx, frame) = self.render_bottom_row_text(text)?;
+            self.rom.write_n(snes2pc(addr), &gfx)?;
+            self.rom.write_n(snes2pc(addr + 0x200), &frame)?;
+        }
+        Ok(())
+    }
+
+    // Text for the bottom row of the pause map, in the room-name font: $200 bytes of BG3 tiles
+    // (32 tiles, VRAM $4600, text centred) and the $3C byte BG2 frame row (columns 1..30, VRAM
+    // $3B01) that covers the map behind it.
+    fn render_bottom_row_text(&self, text: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+        const BLANK_PIXEL_ROWS_TOP: usize = 2; // as map_area.asm
+        const BLANK_PIXEL_ROWS_BOTTOM: usize = 1;
         let font = &self.game_data.room_name_font;
         let mut char_idxs: Vec<usize> = vec![];
         let mut total_width: usize = 0;
-        for c in WARP_TEXT.chars() {
+        for c in text.chars() {
             let Some(&char_idx) = font.char_isv.index_by_key.get(&c) else {
-                bail!("Unrecognized warp text char: {c}");
+                bail!("Unrecognized bottom row text char: {c}");
             };
             total_width += font.widths[char_idx] as usize;
             char_idxs.push(char_idx);
         }
         let Some(pixel_offset) = 128usize.checked_sub(total_width / 2) else {
-            bail!("Warp text is too wide for the screen");
+            bail!("Bottom row text is too wide for the screen: {text}");
         };
 
         // Tile t covers pixels 8t..8t+7; row r is bytes t*16 + r*2 (plane 0) and +1 (plane 1).
-        let mut gfx = [0u8; 0x200];
+        let mut gfx = vec![0u8; 0x200];
         let mut x = pixel_offset;
         for &char_idx in &char_idxs {
             let glyph = &font.gfx[char_idx];
@@ -1494,12 +1544,11 @@ impl Patcher<'_> {
             }
             x += font.widths[char_idx] as usize;
         }
-        self.rom.write_n(snes2pc(WARP_TEXT_GFX_ADDR), &gfx)?;
 
-        // --- BG2 frame row, columns 1..30 (VRAM $3B01): left edge, black fill, right edge ---
+        // BG2 frame row: left edge, black fill, right edge
         let n = match ((pixel_offset & 0xF8) / 8).checked_sub(2) {
             Some(n) if n >= 1 => n,
-            _ => bail!("Warp text is too wide for the frame"),
+            _ => bail!("Bottom row text is too wide for the frame: {text}"),
         };
         let mut frame: Vec<u8> = vec![];
         for col in 1..=30usize {
@@ -1514,8 +1563,7 @@ impl Patcher<'_> {
             };
             frame.extend_from_slice(&word.to_le_bytes());
         }
-        self.rom.write_n(snes2pc(WARP_TEXT_FRAME_ADDR), &frame)?;
-        Ok(())
+        Ok((gfx, frame))
     }
 
     fn fix_save_stations(&mut self) -> Result<()> {
@@ -2011,6 +2059,11 @@ impl Patcher<'_> {
     }
 
     fn apply_miscellaneous_patches(&mut self) -> Result<()> {
+        // Zebes Pause Map, read by full_pause_map.asm at $EAE9E0: 0 = off, 1 = on
+        let zebes_pause_map = self.settings.quality_of_life_settings.zebes_pause_map;
+        self.rom
+            .write_u16(snes2pc(0xEAE9E0), if zebes_pause_map { 1 } else { 0 })?;
+
         // Copy the item at Morph Ball to the Zebes-awake state (so it doesn't become unobtainable after Zebes is awake).
         // For this we overwrite the PLM slot for the gray door at the left of the room (which we would get rid of anyway).
         let plm_data = self.rom.read_n(0x786DE, 6)?.to_vec();
@@ -4157,6 +4210,7 @@ pub fn make_rom(
     patcher.write_room_name_font()?;
     patcher.write_room_name_data()?;
     patcher.write_fast_travel_data()?;
+    patcher.write_zebes_map_text()?;
     patcher.remove_non_blue_doors()?;
     patcher.write_crash_handler(&patcher.settings.quality_of_life_settings.crash_fixes)?;
     override_music(patcher.rom)?;

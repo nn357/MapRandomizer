@@ -271,6 +271,7 @@ fn get_settings(scenario: &Scenario) -> Result<RandomizerSettings> {
             opposite_area_revealed: false,
             hazard_markers: false,
             animated_tiles: false,
+            zebes_pause_map: false,
             mother_brain_fight: maprando::settings::MotherBrainFight::Vanilla,
             supers_double: false,
             escape_autosave: false,

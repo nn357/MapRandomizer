@@ -319,6 +319,7 @@ pub struct QualityOfLifeSettings {
     pub opposite_area_revealed: bool,
     pub hazard_markers: bool,
     pub animated_tiles: bool,
+    pub zebes_pause_map: bool,
     // End game:
     pub mother_brain_fight: MotherBrainFight,
     pub supers_double: bool,
@@ -1346,6 +1347,9 @@ fn upgrade_qol_settings(settings: &mut serde_json::Value) -> Result<()> {
     }
     if !qol_settings.contains_key("animated_tiles") {
         qol_settings.insert("animated_tiles".to_string(), false.into());
+    }
+    if !qol_settings.contains_key("zebes_pause_map") {
+        qol_settings.insert("zebes_pause_map".to_string(), false.into());
     }
     if !qol_settings.contains_key("persist_flash_suit") {
         qol_settings.insert("persist_flash_suit".to_string(), false.into());

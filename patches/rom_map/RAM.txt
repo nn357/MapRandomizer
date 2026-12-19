@@ -40,7 +40,9 @@ $7ED823: randomizer-specific event flags:
   $0010: metal pirates room door unlocked
 $7ED825: pause menu room name enabled (map_area.asm)
 $7ed86c: bomb_torizo.asm
-$7EE01E-$7EEF5B: [FREE] (vanilla_bugfixes removes most of the BG2 backup that used this block of ram.)
+$7EE01E-$7EE020: [FREE]
+$7EE020-$7EEA40: full_pause_map.asm (area of each Zebes view cell, 4 bits, while paused)
+$7EEA40-$7EEF5B: [FREE] (vanilla_bugfixes removes most of the BG2 backup that used this block of ram.)
 $7EF4A0-$7EF4AF: temp storage for special tile (reserve_hud.asm)
 $7EF4B0-$7EF4E0: backup of DMA registers in decompression.asm
 $7EF4E0-$7EF4E4: pending MSU/SPC playback state (msu1.asm)
@@ -55,14 +57,29 @@ $7EF597-$7EF599: split_speed.asm
 $7EF59A-$7EF59C: reserve_backward_fill.asm
 $7EF59C-$7EF59E: crash_handle_xmode.asm
 $7EF59E-$7EF5A0: trimmed_fanfare.asm
-$7EF5A0-$7EF5A6: animated_map_tiles.asm
+$7EF5A0-$7EF5A6: animated_map_tiles.asm (mask, timer, state; used by full_pause_map.asm)
 $7EF5A6-$7EF5AB: stats_screen.asm (also used by map_viewer.asm)
-$7EF5AC-$7EFE00: [FREE]
+$7EF5AC-$7EF5AE: full_pause_map.asm (bottom row hint to draw)
+$7EF5AE-$7EF5B0: full_pause_map.asm (bottom row hint shown)
+$7EF5B0-$7EF5CA: full_pause_map.asm (tilemap window, scroll, icon / Samus indicator state)
+$7EF5CA-$7EF5CC: full_pause_map.asm (HDMA channel 4-6 registers saved mark)
+$7EF5CC-$7EF5CE: full_pause_map.asm (areas seen, for revealed tiles and map icons)
+$7EF5CE-$7EF5D0: full_pause_map.asm (pause map view: 0 = one area, 1 = Zebes view)
+$7EF5D0-$7EF600: full_pause_map.asm (room's HDMA channel 4-6 registers while the pause map uses them)
+$7EF600-$7EF700: full_pause_map.asm (HDMA tables for the palette 0 / 1 swap)
+$7EF700-$7EF71C: full_pause_map.asm (animated map tiles: column / tilemap row of each entry)
+$7EF71C-$7EF728: full_pause_map.asm (fast travel station picked in the Zebes view, view movement)
+$7EF728-$7EF72C: full_pause_map.asm (area colors held, window upload)
+$7EF72C-$7EF730: full_pause_map.asm (area colors refill: window top, first row)
+$7EF730-$7EF73E: full_pause_map.asm (animated tiles as shown)
+$7EF73E-$7EF760: full_pause_map.asm (Zebes view border tile copy, flag)
+$7EF760-$7EFE00: [FREE]
 $7EFE00: map area (copy of $1F5B to be saved to SRAM)
 $7EFE02: map area explored mask
 $7EFE04: copy of $1F5D (to be saved to SRAM for escape autosave)
 $7EFE06-7FFE86: item collection times (used in credits.asm)
-$7EFE86-7EFE90: [FREE] (save slot-specific data to be copied to SRAM)
+$7EFE86-7EFE88: full_pause_map.asm (Zebes pause map: bit 0 area view chosen, bit 1 / 2 Zebes / area hint shown; saved, cleared by new_game.asm)
+$7EFE88-7EFE90: [FREE] (save slot-specific data to be copied to SRAM)
 $7EFE90-$7EFE92:
   - bit 0: stored flash suit
   - bit 1: stored blue suit

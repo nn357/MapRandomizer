@@ -49,6 +49,7 @@
     "opposite_area_revealed": false,
     "hazard_markers": false,
     "animated_tiles": false,
+    "zebes_pause_map": false,
     "mother_brain_fight": "Vanilla",
     "supers_double": false,
     "escape_autosave": false,

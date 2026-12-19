@@ -305,6 +305,7 @@ function buildSettingsObject() {
             "opposite_area_revealed": formData.get("opposite_area_revealed") == "true",
             "hazard_markers": formData.get("hazard_markers") == "true",
             "animated_tiles": formData.get("animated_tiles") == "true",
+            "zebes_pause_map": formData.get("zebes_pause_map") == "true",
             "mother_brain_fight": formData.get("mother_brain_fight"),
             "supers_double": formData.get("supers_double") == "true",
             "escape_autosave": formData.get("escape_autosave") == "true",
@@ -613,6 +614,7 @@ function applyQolPreset(preset) {
     applyRadioValue("oppositeAreaRevealed", preset.opposite_area_revealed);
     applyRadioValue("hazardMarkers", preset.hazard_markers);
     applyRadioValue("animatedTiles", preset.animated_tiles);
+    applyRadioValue("zebesPauseMap", preset.zebes_pause_map);
     applyRadioValue("motherBrainFight", preset.mother_brain_fight);
     applyRadioValue("supersDouble", preset.supers_double);
     applyRadioValue("escapeAutosave", preset.escape_autosave);

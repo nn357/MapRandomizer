@@ -35,6 +35,10 @@ hook_load_pause_tilemap:
     rep #$30
     phk
     plb       ; DB <- $85
+    ; With the full map shown, full_pause_map.asm applies this table to it
+    ; (pm_door_reveal), so the area tilemap at $7E4000 is left alone here.
+    lda.l $7EF5CE  ; full_pause_map.asm: !pm_view (nonzero: full map)
+    bne .done
     lda #$0000
     sta $06   ; $06 <- offset into special_door_reveal_table
 .loop:

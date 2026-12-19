@@ -21,6 +21,10 @@
 ;;
 ;; While a warpable area's map is on screen, "PRESS B TO WARP" is shown on the bottom row of the
 ;; map, in the room-name font. The text is pre-rendered by the randomizer (write_map_warp_text).
+;;
+;; Zebes view (full_pause_map.asm, Zebes Pause Map on): there is no area on screen, so Select
+;; picks the next map station that can be warped to, in area order. full_pause_map.asm moves the
+;; Samus indicator onto it and the view to it, and the bottom row says PRESS B TO WARP TO <AREA>.
 
 arch snes.cpu
 lorom
@@ -41,7 +45,7 @@ lorom
 !bank_8d_free_space_end = $8dc5e4
 
 !bank_df_free_space_start = $dfe3c2
-!bank_df_free_space_end = $dfeb35   
+!bank_df_free_space_end = $dfec32   ; stats_screens.asm starts here
 
 ;;; RAM
 !warp_area = $1f4b          ; map area shown when B was pressed (destination)
@@ -96,6 +100,13 @@ incsrc "constants.asm"       ; Map Rando: !loadback_ready, !last_samus_map_y, ..
 !warp_text_frame = $dffe00   ; $3c bytes
 !warp_text_state = $1f4f     ; 0 = hidden, 1 = shown (high byte: area), 2 = left the map screen
 !room_name_option = $82fffa  ; map_area.asm: 0 = room names off
+
+;;; Zebes view (full_pause_map.asm)
+!is_zebes_view = $EAE9B0     ; JSL: carry set while the Zebes view is shown
+!point_station = $EAE9BC     ; JSL: X = area, A = station room's map position (x, y), shows it
+!pm_station = $7EF71C        ; station picked: 0 = none, else area + 1
+!zebes_warp_lines = $83BC40  ; PRESS B TO WARP TO <AREA>: per area, $200 bytes of tiles then a
+                             ; $3C byte frame row, $240 apart (write_fast_travel_data in patch.rs)
 
 ;;; Queue a VRAM transfer (same table format as map_area.asm's sram_to_gfx_dma)
 macro queue_vram(src, dst, size)
@@ -229,11 +240,12 @@ warp_button_long:
 .map_screen:
     lda $0727                    ; map screen busy (e.g. switching area): wait until it's idle
     bne .check_b
+    jsr warp_select_station      ; Zebes view: Select picks the next station
     jsr warp_allowed
     bcc .want_hidden
-    lda $1f5b                    ; shown state = 1 + area shown with (high byte): switching to
-    xba                          ; another warpable area redraws the bottom row (map_area.asm),
-    ora.w #$0001                 ; so draw the text again for the new area
+    xba                          ; shown state = 1 + destination (and $10 in the Zebes view) in the
+    and.w #$FF00                 ; high byte: switching to another warpable area redraws the bottom
+    ora.w #$0001                 ; row (map_area.asm), so draw the text again for the new area
     cmp !warp_text_state
     beq .check_b
     sta !warp_text_state
@@ -258,7 +270,7 @@ warp_button_long:
     bne .done
     jsr warp_allowed
     bcc .done
-    lda $1f5b
+    and.w #$000F
     sta !warp_area
     lda.w #$0001
     sta !warp_pending
@@ -299,11 +311,31 @@ warp_button_long:
     plp
     rtl
 
-;;; Carry set if the map area on screen ($1F5B) can be warped to.
+;;; Carry set if the map area on screen ($1F5B), or in the Zebes view the station picked
+;;; with Select, can be warped to. A = that area, + $10 in the Zebes view.
 warp_allowed:
+    jsl !is_zebes_view
+    bcc .area_view
+    lda.l !pm_station
+    beq .no
+    dec
+    jsr warp_area_ok
+    bcc .no
+    ora.w #$0010
+    sec
+    rts
+.area_view:
+    lda $1f5b
+    jmp warp_area_ok
+.no:
+    clc
+    rts
+
+;;; Carry set if area A can be warped to, with A = the area.
+warp_area_ok:
+    tax
     lda !canwarp                 ; pause menu opened from a map station
     beq .no
-    ldx $1f5b
     cpx !backup_area             ; not the area Samus is in
     beq .no
     lda.l $7ed908,x              ; that area's map collected
@@ -314,34 +346,130 @@ warp_allowed:
     tax
     lda.l warp_table,x           ; warp table entry, 0 = no warp
     beq .no
+    phx
     lda.w #$000E                 ; not during the escape
     jsl $808233                  ; (start gameplay would also clear the escape timer)
     rep #$30
+    plx
     bcs .no
+    txa
+    lsr
     sec
     rts
 .no:
     clc
     rts
 
-;;; Draw PRESS B TO WARP on the bottom row of the map.
+;;; Zebes view: Select picks the next map station that can be warped to, in area order.
+;;; After the last one it goes back to Samus (no warp), then round again. full_pause_map.asm
+;;; shows it.
+warp_select_station:
+    lda $8F                      ; newly pressed
+    bit.w #$2000                 ; Select
+    beq .done
+    jsl !is_zebes_view
+    bcc .done
+    lda.l !pm_station            ; = the area after the one picked (0 = none picked: Crateria)
+.loop:
+    cmp.w #$0006
+    bcs .none
+    pha
+    jsr warp_area_ok
+    bcs .found
+    pla
+    inc
+    bra .loop
+.none:
+    lda.l !pm_station
+    beq .done                    ; nothing to warp to
+    lda.w #$FFFF                 ; back to Samus
+    jsl !point_station
+    bra .sound
+.done:
+    rts
+.found:
+    pla
+    pha
+    asl
+    tax
+    lda.l warp_table,x           ; door into the station room
+    tax
+    lda.l $830000,x              ; room
+    tax
+    lda.l $8F0002,x              ; room's map position in its area (x, y)
+    plx                          ; area
+    jsl !point_station
+.sound:
+    lda.w #$0037
+    jsl $809049                  ; "move cursor" sound, as when switching areas
+    rts
+
+;;; Draw PRESS B TO WARP on the bottom row of the map (Zebes view: PRESS B TO WARP TO <AREA>).
 ;;; Uses the room-name tile slot (VRAM $4600); warp_text_hide puts the room name tiles back.
 warp_text_show:
-    %queue_vram(!warp_text_gfx, $4600, $0200)
     %queue_vram(warp_text_tilemap, $5B00, $0040)
     %queue_vram(warp_text_tilemap, $5F00, $0040)   ; 2nd row for rooms with BG3 shift (as map_area.asm)
+    lda !warp_text_state
+    bit.w #$1000
+    bne .zebes
+    %queue_vram(!warp_text_gfx, $4600, $0200)
     %queue_vram(!warp_text_frame, $3B01, $003C)
+    rts
+.zebes:
+    xba                          ; area * $240
+    and.w #$000F
+    asl #6
+    sta $12
+    asl #3
+    clc
+    adc $12
+    clc
+    adc.w #!zebes_warp_lines
+    tay
+    phy
+    lda.w #$0200
+    ldx.w #$4600
+    jsr queue_vram_83
+    pla
+    clc
+    adc.w #$0200
+    tay
+    lda.w #$003C
+    ldx.w #$3B01
+    ; falls through
+
+;;; Queue a VRAM transfer from bank $83: A = size, Y = source, X = VRAM address
+queue_vram_83:
+    phx
+    ldx $0330
+    sta $D0,x
+    tya
+    sta $D2,x
+    lda.w #!zebes_warp_lines>>16
+    sta $D4,x
+    pla
+    sta $D5,x
+    txa
+    clc
+    adc.w #$0007
+    sta $0330
     rts
 
 ;;; Put the bottom row back the way map_area.asm leaves it.
 warp_text_hide:
     %queue_vram($707800, $4600, $0200)             ; room name tiles (rendered at pause start)
     lda.l !room_name_option
-    beq .blank
+    beq .to_blank
     lda $1f5b
     cmp !backup_area
-    bne .blank
-    ; Samus's area with room names on: same as map_area.asm write_room_name
+    beq .name
+.to_blank:
+    jmp .blank
+.name:
+    ; Samus's area with room names on: same as map_area.asm write_room_name. Its frame
+    ; covers only the room name's width, so the whole row goes back to the plain frame
+    ; first (a longer line, e.g. PRESS B TO WARP TO WRECKED SHIP, would leave its ends).
+    %queue_vram($707C40, $3B01, $003C)             ; fill bottom frame
     %queue_vram($707A00, $5B00, $0040)
     %queue_vram($707A00, $5F00, $0040)
     ldx $0330

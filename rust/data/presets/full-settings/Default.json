@@ -4666,6 +4666,7 @@
         "opposite_area_revealed": false,
         "hazard_markers": true,
         "animated_tiles": false,
+        "zebes_pause_map": false,
         "mother_brain_fight": "Short",
         "supers_double": true,
         "escape_autosave": true,

@@ -6,5 +6,10 @@ B800 - B9B3: ; Area FX.asm
 BA00 - BA0B: ; fast_travel.asm (map station warp table, written by write_fast_travel_data)
 BA0C - BAFF: [FREE]
 BB00 - BC39: ; disableable_etanks.asm
-BC40 - DFFF: [FREE]
+BC40 - CE3F: pause map bottom row text, $240 bytes each ($200 BG3 tiles, $3C BG2 frame row):
+             BC40 - C9BF: PRESS B TO WARP TO <AREA>, per area (patch.rs write_fast_travel_data, fast_travel.asm)
+             C9C0 - CBFF: PRESS A FOR AREA VIEW (patch.rs write_zebes_map_text, full_pause_map.asm)
+             CC00 - CE3F: PRESS A FOR ZEBES VIEW (patch.rs write_zebes_map_text, full_pause_map.asm)
+CE40 - D7FF: area transition markers for the Zebes pause map (map_tiles.rs write_map_viewer_data, full_pause_map.asm)
+D800 - DFFF: [FREE]
 F000 - FFFF:  Mosaic (FX data)

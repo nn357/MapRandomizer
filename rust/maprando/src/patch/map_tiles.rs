@@ -2704,6 +2704,8 @@ impl<'a> MapPatcher<'a> {
         const MAP_END: usize = 0xEAE120;
         const RECORDS_ADDR: usize = 0xEAE120;
         const RECORDS_END: usize = 0xEAE980;
+        const TRANSITION_MARKERS_ADDR: usize = 0x83CE40; // must match full_pause_map.asm
+        const TRANSITION_MARKERS_END: usize = 0x83D800;
         const SIZE: isize = 72;
         const BLANK: TilemapWord = 0x001F;
         const TOILET_ROOM_ID: RoomId = 321;
@@ -2814,6 +2816,43 @@ impl<'a> MapPatcher<'a> {
         }
         self.rom.write_u16(snes2pc(RECORD_COUNT_ADDR), count)?;
 
+        // Area transition markers for the Zebes view (full_pause_map.asm, pm_transitions):
+        // count, then per marker: grid byte offset, column, row, area << 10, tile word.
+        // Drawn only where the cell (the other area's room) is still blank.
+        let mut markers: Vec<(usize, isize, isize, AreaIdx, TilemapWord)> = vec![];
+        for (&(area, x, y), tile) in sorted_hashmap_iter(&self.map_tile_map.clone()) {
+            if !matches!(
+                tile.special_type,
+                Some(MapTileSpecialType::AreaTransition(_, _))
+            ) {
+                continue;
+            }
+            let (col, row) = (x + shift_x, y + shift_y);
+            if !(0..SIZE).contains(&col) || !(0..SIZE).contains(&row) {
+                continue;
+            }
+            let word = self.index_tile(tile.clone(), None)?;
+            markers.push(((row * SIZE + col) as usize, col, row, area, word));
+        }
+        let max_markers = (TRANSITION_MARKERS_END - TRANSITION_MARKERS_ADDR - 2) / 8;
+        if markers.len() > max_markers {
+            bail!(
+                "Zebes pause map: {} area transition markers; maximum is {max_markers}",
+                markers.len()
+            );
+        }
+        let mut ptr = snes2pc(TRANSITION_MARKERS_ADDR);
+        self.rom.write_u16(ptr, markers.len() as isize)?;
+        ptr += 2;
+        for (i, col, row, area, word) in markers {
+            self.rom.write_u16(ptr, (i * 2) as isize)?;
+            self.rom.write_u8(ptr + 2, col)?;
+            self.rom.write_u8(ptr + 3, row)?;
+            self.rom.write_u16(ptr + 4, (area << 10) as isize)?;
+            self.rom.write_u16(ptr + 6, word as isize)?;
+            ptr += 8;
+        }
+
         // Area origins on the viewer grid, for looking up explored bits
         for area in 0..NUM_AREAS {
             let x = (self.area_offset_x[area] + shift_x) as i16 as u16;
@@ -2844,11 +2883,29 @@ impl<'a> MapPatcher<'a> {
         Ok(())
     }
 
+    // Byte offset of an area-local tile in the full map grid (72 x 72 words), as used
+    // by animated_map_tiles.asm / full_pause_map.asm. Uses the area origins that
+    // write_map_viewer_data wrote, so it must run after that.
+    fn full_map_offset(&self, area_idx: AreaIdx, x: isize, y: isize) -> Result<u16> {
+        const OFFSET_X_ADDR: usize = 0xEACF06;
+        const OFFSET_Y_ADDR: usize = 0xEACF12;
+        const SIZE: isize = 72;
+        let ox = self.rom.read_u16(snes2pc(OFFSET_X_ADDR) + area_idx * 2)? as u16 as i16 as isize;
+        let oy = self.rom.read_u16(snes2pc(OFFSET_Y_ADDR) + area_idx * 2)? as u16 as i16 as isize;
+        let (col, row) = (x + ox, y + oy);
+        if !(0..SIZE).contains(&col) || !(0..SIZE).contains(&row) {
+            bail!("animated map tile outside of the full map");
+        }
+        Ok(((row * SIZE + col) * 2) as u16)
+    }
+
     fn write_double_item_table(
         &mut self,
         area_data: &[Vec<(ItemIdx, RoomId, MapTile)>],
     ) -> Result<()> {
         let mut doubles: Vec<[u16; 8]> = vec![];
+        // VRAM address of each tile on its own area's map (pause map with one area shown):
+        let mut area_vram: Vec<u16> = vec![];
         for (area_idx, data) in area_data.iter().enumerate() {
             for (i, (item_a, _, a)) in data.iter().enumerate() {
                 for (_, _, b) in &data[i + 1..] {
@@ -2861,7 +2918,8 @@ impl<'a> MapPatcher<'a> {
                     let wb2 = (wb & !0x1C00) | 0x0800;
                     let x = a.coords.0 as isize - self.area_offset_x[area_idx];
                     let y = a.coords.1 as isize - self.area_offset_y[area_idx];
-                    let dest = 0x3000 + xy_to_map_offset(x, y) / 2;
+                    let dest = self.full_map_offset(area_idx, x, y)?;
+                    area_vram.push((0x3000 + xy_to_map_offset(x, y) / 2) as u16);
                     let same = wa == wb;
                     doubles.push([
                         area_idx as u16,
@@ -2878,8 +2936,10 @@ impl<'a> MapPatcher<'a> {
         }
         assert!(doubles.len() <= 6);
         doubles.resize(6, [0xFFFF, 0, 0xFFFF, 0, 0, 0, 0xFFFF, 0]);
+        area_vram.resize(6, 0);
 
         let mut bt_entry = [0xFFFF, 0, 0xFFFF, 0, 0, 0, 0xFFFF, 0];
+        let mut bt_vram = 0u16;
         if let Some((area_idx, item_idx, item_tile)) = self.bt_objective_item.clone() {
             let mut x_tile = item_tile.clone();
             x_tile.interior = MapTileInterior::Objective;
@@ -2889,7 +2949,8 @@ impl<'a> MapPatcher<'a> {
             let wi2 = (wi & !0x1C00) | 0x0800;
             let x = x_tile.coords.0 as isize - self.area_offset_x[area_idx];
             let y = x_tile.coords.1 as isize - self.area_offset_y[area_idx];
-            let dest = 0x3000 + xy_to_map_offset(x, y) / 2;
+            let dest = self.full_map_offset(area_idx, x, y)?;
+            bt_vram = (0x3000 + xy_to_map_offset(x, y) / 2) as u16;
             bt_entry = [
                 area_idx as u16,
                 dest as u16,
@@ -2902,12 +2963,17 @@ impl<'a> MapPatcher<'a> {
             ];
         }
         doubles.push(bt_entry);
+        area_vram.push(bt_vram);
 
         for (i, e) in doubles.iter().enumerate() {
             for (j, &w) in e.iter().enumerate() {
                 self.rom
                     .write_u16(snes2pc(0xDFE212 + i * 16 + j * 2), w as isize)?;
             }
+        }
+        // AreaVramTable in animated_map_tiles.asm:
+        for (i, &w) in area_vram.iter().enumerate() {
+            self.rom.write_u16(snes2pc(0xDFE282 + i * 2), w as isize)?;
         }
         Ok(())
     }
@@ -3607,6 +3673,10 @@ impl<'a> MapPatcher<'a> {
         self.set_initial_map()?;
         if self.settings.quality_of_life_settings.room_outline_revealed {
             self.setup_special_door_reveal()?;
+        } else {
+            // full_pause_map.asm reads this table whether or not special_door_reveal.asm
+            // is applied, so leave it empty.
+            self.rom.write_u16(snes2pc(0x85A180), 0xFFFF)?;
         }
         self.sort_dynamic_tile_data()?;
         self.write_dynamic_tile_data(&self.dynamic_tile_data.clone())?;

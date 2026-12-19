@@ -268,11 +268,11 @@ func_pause_index_obj2map_fading_out:
     RTS
 
 draw_samus_indicator:
-    lda $1F62       ; backup of initial area
-    cmp $1F5B 
-    bne .skip       ; check if area shown is the same area as samus
-    jsr $B9C8       ; if so, draw the indicator showing where samus is.
+    jsl $EAE988     ; full_pause_map.asm: put $07A1 / $07A3 on the full map, carry = on screen
+    bcc .skip
+    jsr $B9C8       ; draw the indicator showing where samus is
 .skip:
+    jsl $EAE98C     ; full_pause_map.asm: restore $07A1 / $07A3
     rts
 
 print "82 end: ", PC
@@ -663,6 +663,7 @@ func_map2obj_fading_out:
     RTL
 
 func_map2obj_load_obj:
+    JSL $EAE99C                    ; full_pause_map.asm: stop the palette 0 / 1 HDMA, put palettes 5 / 6 back
     REP #$30
     ;; backup map's scroll
     LDA $B1

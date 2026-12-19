@@ -150,13 +150,16 @@ assert pc() <= !bank_90_freespace_end
 ;;;; $943D: Load pause menu map tilemap ;;;
 org $82943D
 load_pause_map_tilemap:
+    ; full_pause_map.asm: with the full map shown it builds it into $7E4000 (carry set).
+    ; With one area shown it mirrors the explored bits (the old first step), carry clear.
+    jsl $EAE9AC
+    bcc .area
+    rts
+.area:
     PHP
-
-    jsl $8085C6  ; mirror explored bits
-
     REP #$30
     LDA $1F5B              ; $12 = [area index]
-    STA $12              
+    STA $12
     ASL A                  ;\
     CLC                    ;|
     ADC $12                ;|
@@ -165,9 +168,9 @@ load_pause_map_tilemap:
     STA $00                ;|
     LDA $964C,x            ;|
     STA $02                ;/
-    BRA .set_dst
+    NOP                    ; falls through to .set_dst (no room for a branch)
 
-assert pc() <= $82945C
+assert pc() == $82945C
 org $82945C      ; We keep this instruction in the same place so that item_dots_disappear can hook into it
 .set_dst
     LDA #$4000             ;\

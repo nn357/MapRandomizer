@@ -145,6 +145,7 @@ startup:
     dex
     dex
     bne .clear_item_times
+    sta $7EFE86  ; full_pause_map.asm: Zebes pause map view and hints (new file: Zebes view)
 
     ; If there are no existing save files, then perform global initialization:
     lda $0954

@@ -31,6 +31,7 @@ incsrc "constants.asm"
 !tiles_2bpp_bank = $009A
 
 !backup_area = $1F62
+!pm_view = $7EF5CE            ; full_pause_map.asm: 0 = one area shown, 1 = full map
 !map_switch_direction = $1F66
 !unexplored_gray = $294a
 ;!unexplored_gray = #$18c6
@@ -154,14 +155,24 @@ org $829130 : jsr draw_samus_indicator
 org $82915A : jsr draw_samus_indicator
 org $829200 : jsr draw_samus_indicator
 org $82935B : jmp draw_samus_indicator
+org $82B642 : jsr draw_samus_indicator  ; (draw pause menu during fade in)
 org $82910A : jsr (PauseRoutineIndex,x)
 
 org $829125
     jsr check_start_select
 
-; Use consistent version of map scrolling setup so we don't have to patch both versions of it:
+; Set up map scrolling for pause menu. One area shown: use the consistent version of map
+; scrolling setup, so we don't have to patch both versions of it. Full map shown
+; (full_pause_map.asm): the scroll and limits are set when it builds the map.
 org $829E27
+pause_map_scroll_setup:
+    jsl $EAE9B0               ; full_pause_map.asm: carry set if the full map is shown
+    bcs .full_map
     jsl $829028
+    rts
+.full_map:
+    jsr $A0F7                 ; reset pause menu animations
+    jsl $EAE984               ; full_pause_map.asm: pmap_restore_scroll
     rts
 
 org $82903B
@@ -295,29 +306,15 @@ pause_start_hook_wrapper:
     jsl render_room_name
     rts
 
-pause_end_hook:
-    jsl $82E97C  ; run hi-jacked instruction (load library background)
-    lda !backup_area
-    sta $1F5B  ; restore map area
-    jsl $80858C ; restore map explored bits
-    jsl load_bg3_map_tiles_wrapper
-    jsl load_bg3_map_tilemap_wrapper
-    jsl set_hud_map_colors_wrapper
-    rtl
 
 check_start_select:
     php
     rep #$30
 
-    stz !map_switch_direction
-    lda $8F        ; load newly pressed input
-    bit #$6000
-    bne .switch      ; if select/Y (next map) is not newly pressed, continue as normal
-
-    bit #$0040
-    beq .skip      ; if X (previous map) is not newly pressed, continue as normal
-    lda #$0001
-    sta !map_switch_direction
+    jsl $EAE9C4    ; full_pause_map.asm: 0 = nothing, 1 = next area (Select / Y),
+    dec            ; 2 = previous area (X), 3 = area view <-> Zebes view (A)
+    bmi .skip
+    sta !map_switch_direction  ; 0 = next, 1 = previous, 2 = switch views
 
 .switch:
     ; switch to next area map:
@@ -353,11 +350,11 @@ area_palettes_explored_light:
     dw $323d  ; Tourian
 
 draw_samus_indicator:
-	lda !backup_area
-    cmp $1F5B 
-    bne .skip		; check if area shown is the same area as samus
-	jsr $B9C8       ; if so, draw the indicator showing where samus is.
+    jsl $EAE988     ; full_pause_map.asm: put $07A1 / $07A3 on the full map, carry = on screen
+    bcc .skip
+    jsr $B9C8       ; draw the indicator showing where samus is
 .skip:
+    jsl $EAE98C     ; full_pause_map.asm: restore $07A1 / $07A3
     rts
 
 horizontal_scroll_hook:
@@ -505,6 +502,7 @@ pause_start_hook:
     ;inc $0998  ; run hi-jacked instruction
     jsr write_sprites
     stz $05FF  ; run hi-jacked instruction
+    jsl $EAE994       ; full_pause_map.asm: Zebes view palette swap (after the gameplay palette backup)
     rtl
 
 load_tileset_palette_hook:
@@ -569,9 +567,11 @@ load_map_screen:
     ; Load map tile graphics
     jsl $828E75
     jsr write_sprites
+    jsl $EAE994     ; full_pause_map.asm: map versions of palettes 0 and 1 (HDMA)
     rtl
 
 load_equipment_screen:
+    jsl $EAE99C     ; full_pause_map.asm: stop the palette 0 / 1 HDMA, put palettes 5 / 6 back
     ; Fix color used for pink doors on map screen
     lda #$6E7A
     sta $7EC0CE
@@ -663,13 +663,24 @@ load_target_palette:
     rts
 
 switch_map_area:
+    jsl $EAE99C     ; full_pause_map.asm: if the full map was shown, stop its HDMA, put palettes back
     lda !map_switch_direction
+    stz !map_switch_direction  ; (pause_menu_objectives.asm also runs this routine)
     beq .next
+    cmp #$0002
+    bne .prev
+    jsl $EAE9B8     ; full_pause_map.asm: area view <-> Zebes view
+    bra .update
+.prev:
     jsr prev_area
-    jmp .update
+    bra .update
 .next:
     jsr next_area
 .update:
+    jsl $EAE9C0     ; full_pause_map.asm: if the Zebes view is next, build it (carry set)
+    bcc .area
+    jmp .room_name  ; Samus' room name, as for her own area
+.area:
     jsr update_pause_map_palette
     jsl $80858C     ;load explored bits for area
     lda $7ED908,x : and #$00FF : sta $0789	;set flag of map station for next area (TODO: remove this, should be unnecessary now.)
@@ -687,6 +698,7 @@ switch_map_area:
     bra .done
 .orig_area:
     jsl $829028     ;set map scroll boundaries and screen starting position like vanilla, using samus position
+.room_name:
     lda !room_name_option
     beq .done
     jsr write_room_name
@@ -700,6 +712,7 @@ switch_map_area:
 
 
 next_area:
+.classic:
     lda $1F5B
     inc
     cmp #$0006
@@ -711,11 +724,12 @@ next_area:
     jsl $80818E     ; convert map area to bitmask
     lda $05E7       ; load bitmask
     and !area_explored_mask     ; test if area is explored
-    beq next_area   ; if not, skip this area and try the next one.
+    beq .classic    ; if not, skip this area and try the next one.
 
     rts
 
 prev_area:
+.classic:
     lda $1F5B
     dec
     cmp #$ffff
@@ -727,7 +741,7 @@ prev_area:
     jsl $80818E     ; convert map area to bitmask
     lda $05E7       ; load bitmask
     and !area_explored_mask     ; test if area is explored
-    beq prev_area   ; if not, skip this area and try the next one.
+    beq .classic    ; if not, skip this area and try the next one.
 
     rts
 
@@ -1789,9 +1803,23 @@ db $BD,$BD,$42,$42,$81,$81,$C3,$C3,$BD,$FF,$42,$42,$24,$24,$18,$18
 assert pc() <= !bank_b6_freespace_end
 
 org !bank_85_freespace3_start    
+
 assert pc() == !map_icon_settings
 dw $0000  ; modified by customize.rs for toggling map tiles on / off. 
           ; set low nibble bits of low byte high to disable tiles (1 - bosses), (2 - minibosses), (4 - saves), (8 - helmet) 
+
+; Called with JSL from $80A15F (unpause), so it can live here (bank $82 free space is full).
+pause_end_hook:
+    jsl $EAE998  ; full_pause_map.asm: stop the palette 0 / 1 HDMA (screen is black now)
+    jsl $82E97C  ; run hi-jacked instruction (load library background)
+    lda !backup_area
+    sta $1F5B  ; restore map area
+    jsl $80858C ; restore map explored bits
+    jsl load_bg3_map_tiles_wrapper
+    jsl load_bg3_map_tilemap_wrapper
+    jsl set_hud_map_colors_wrapper
+    rtl
+
 
 
 ; write map icons and save markers to VRAM
@@ -1842,13 +1870,15 @@ hook_map_icons:
     AND #$00FF
     CMP #$0006                  ; valid area?
     BCS .next
-    CMP $1F5B                   ; current area?
-    BNE .next
+    STA $7EF5B4                 ; full_pause_map.asm: !pm_icon_area
+    JSL $EAE9A8                 ; full_pause_map.asm: carry set if the area has been seen
+    BCC .next
 
     LDA $702603,X               ; sprite
     PHX                         ; save slot index
     PHA                         ; save sprite ID
     LDA $702604,X               ; coords
+    JSL $EAE990                 ; full_pause_map.asm: area coords -> full map coords
     JSR convert_coord_to_map
     PLA                         ; sprite
     JSR draw_sprite             ; handles save/helmet toggles itself
@@ -1936,8 +1966,9 @@ draw_marker:
     TAX
     LDA $B80000,X               ; area
     AND #$00FF
-    CMP $1F5B                   ; current area?
-    BNE .done
+    STA $7EF5B4                 ; full_pause_map.asm: !pm_icon_area
+    JSL $EAE9A8                 ; full_pause_map.asm: carry set if the area has been seen
+    BCC .done
 
     LDX marker_table+4,Y        ; room x/y coords
     LDA $8F0000,X               ; A = y:x tile coords
@@ -1950,6 +1981,7 @@ draw_marker:
     PLA                         ; room coords (PLA doesn't touch carry)
     BCC .done
 
+    JSL $EAE990                 ; full_pause_map.asm: area coords -> full map coords
     JSR convert_coord_to_map    ; X,Y = pixel position
     TXA
     PLX                         ; peek the index
@@ -2061,7 +2093,7 @@ check_partial_reveal:
     AND #$00FF
     STA $14
 
-    LDA $1F5B
+    LDA $7EF5B4                 ; full_pause_map.asm: !pm_icon_area
     AND #$00FF
     XBA                         ; area*$100
     ORA $12
@@ -2075,6 +2107,10 @@ draw_sprite:
 ; A=sprite, X/Y=coords
     CPY #$0020                  ; above top map border?
     BCC .return
+    CPY #$00C0                  ; below the map frame, or negative (full map scrolls further)
+    BCS .return
+    CPX #$0100                  ; right of the screen, or negative
+    BCS .return
     AND #$007F
     PHA                         ; sprite id for the draw call
     CMP #$004F                  ; fold $4F-$52 onto table slots $19-$1C

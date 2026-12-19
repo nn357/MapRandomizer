@@ -35,7 +35,7 @@ org !bank_df_free_space_start
 ; the contents of this table is modified by fn write_double_item_table in map_tiles.rs
 ;
 ; +0	area index [table is generated in area order of the rooms]
-;	+2	VRAM tilemap dest
+;	+2	byte offset of the tile in the full pause map grid (full_pause_map.asm)
 ;	+4	tile_a, the priority tile, revealed (palette 7). $FFFF if both items are the same type, so it never matches and tries to flip a tile to an identical tile
 ;	+6	tile_b, the other item’s tile, revealed (palette 7)
 ;	+8	byte offset of tile_b’s item in the collected-items array at $7ED870
@@ -55,185 +55,31 @@ DoubleItemTable:
   dw $0000, $0000, $0000, $0000, $0000, $0000, $0000, $0000 ; Bomb Torizo (when it's an objective)
 DoubleItemTableEnd:
 
-; Mask layout: !animate_mask uses bit n for “animate entry n” and bit n+8 for “entry n is visited” (VisitedRowMasks).
+; VRAM address of each entry's tile on its own area's map, for when one area is shown
+; (pause map mode Classic / Hybrid). Written by write_double_item_table in map_tiles.rs;
+; full_pause_map.asm reads it at $DFE282.
+AreaVramTable:
+  dw $0000, $0000, $0000, $0000, $0000, $0000, $0000
+assert AreaVramTable == $DFE282
 
-RowBitMasks:
-  dw $0001, $0002, $0004, $0008, $0010, $0020, $0040
+; The animation itself is in full_pause_map.asm (the pause map shows the full map, so
+; +2 above is the tile's offset in its grid, not a VRAM address). Mask and timer
+; RAM ($7EF5A0-$7EF5A5) are used there.
 
-VisitedRowMasks:
-  dw $0101, $0202, $0404, $0808, $1010, $2020, $4040
-    
-BuildAnimateBitMask:
-
-  phb
-  php
-  rep #$30
+BuildAnimateBitMask:          ; after the pause map is built ($8293C3)
   pha
-  phx
-  phy
-  phk
-  plb
-
-  lda #$0015
-  sta !tile_timer
-  lda #$0000
-  sta !tile_state
-  sta !animate_mask
-
-  ldy #$0000
-
-.loop
-  lda.w DoubleItemTable,y
-  cmp !current_area
-  bne .next_entry
-
-  lda.w DoubleItemTable+8,y
-  tax
-  lda $7ed870,x
-  and.w DoubleItemTable+10,y
-  bne .next_entry
-
-  lda.w DoubleItemTable+2,y
-  sec
-  sbc #$3000
-  asl
-  tax
-  lda $7e4000,x
-  cmp.w DoubleItemTable+4,y
-  beq .revealed
-  cmp.w DoubleItemTable+12,y
-  bne .next_entry
-
-  tya
-  lsr
-  lsr
-  lsr
-  tax
-  lda.w VisitedRowMasks,x
-  bra .set_mask
-
-.revealed
-  tya
-  lsr
-  lsr
-  lsr
-  tax
-  lda.w RowBitMasks,x
-
-.set_mask
-  ora !animate_mask
-  sta !animate_mask
-
-.next_entry
-  tya
-  clc
-  adc #$0010
-  tay
-  cpy #DoubleItemTableEnd-DoubleItemTable
-  bne .loop
-
-  ply
-  plx
+  jsl $EAE9A0                 ; full_pause_map.asm: pmap_anim_build
   pla
-  plp
-  plb
   cmp #$0007  ;
   bmi .skip   ; hijacked code. (dont' think this does anything in MapRando anyway, it's for Debug options but restore it regardless.)
   lda #$0000  ;
 .skip
   rtl
-  
 
-AnimateTile:
-  php
-  rep #$30
-  lda !tile_timer
-  inc
-  cmp !interval
-  bcs .run
-  
-  sta !tile_timer
-  plp
+AnimateTile:                  ; every frame on the map screen
+  jsl $EAE9A4                 ; full_pause_map.asm: pmap_anim_tick
   lda #$0000
-  sta $0763
+  sta $0763                   ; hijacked code
   rtl
-  
-.run  
-  phx
-  phy
-  phb
-  phk
-  plb
 
-  
-  lda #$0000
-  sta !tile_timer
-  lda !tile_state
-  eor #$0002              ; byte offset of tile_a / tile_b
-  sta !tile_state
-
-  lda !animate_mask
-  beq .done
-  pha                     ; running copy of the mask, shifted once per entry
-
-  ldy #$0000              ; table offset
-  lda.l $7e0330
-  tax
-
-.loop
-  lda $01,s
-  lsr
-  sta $01,s
-  bcc .next               ; bit not set
-
-  lda DoubleItemTable,y
-  cmp !current_area
-  bne .next
-
-  lda #$0002
-  sta $7e00d0,x           ; size
-  lda $01,s
-  and #$0080
-  lsr
-  lsr
-  lsr
-  lsr
-  clc
-  adc !tile_state
-  sta $7e00d2,x
-  tya
-  clc
-  adc #DoubleItemTable+4
-  adc $7e00d2,x
-  sta $7e00d2,x           ; source = tile_a or tile_b, revealed or visited
-  lda #$00df
-  sta $7e00d4,x           ; bank (dest write below overwrites the stray high byte)
-  lda DoubleItemTable+2,y
-  sta $7e00d5,x           ; VRAM dest
-  txa
-  clc
-  adc #$0007
-  tax
-
-.next
-  tya
-  clc
-  adc #$0010
-  tay
-  cpy #DoubleItemTableEnd-DoubleItemTable
-  bne .loop
-
-  txa
-  sta.l $7e0330
-  pla
-
-.done
-  plb
-  ply
-  plx
-  plp
-  lda #$0000 
-  sta $0763   
-  rtl
-  
 assert pc() <= !bank_df_free_space_end
